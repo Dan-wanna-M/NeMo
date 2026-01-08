@@ -45,7 +45,7 @@ from typing import (
     cast,
     runtime_checkable,
 )
-
+from megatron.core.utils import get_attr_wrapped_model
 import torch
 import torch.distributed
 from lightning.pytorch.trainer.states import TrainerFn
@@ -516,7 +516,7 @@ class MegatronParallel(nn.ModuleList, Generic[ModelT]):
             )
 
             if self.precision_plugin and parallel_state.is_pipeline_first_stage(
-                ignore_virtual=False, vp_stage=getattr(model.module, 'vp_stage', None)
+                ignore_virtual=False, vp_stage=model.vp_stage
             ):
                 batch = self.precision_plugin.convert_input(batch)
 
@@ -532,7 +532,7 @@ class MegatronParallel(nn.ModuleList, Generic[ModelT]):
             )
 
             if self.precision_plugin and parallel_state.is_pipeline_last_stage(
-                ignore_virtual=False, vp_stage=getattr(model.module, 'vp_stage', None)
+                ignore_virtual=False, vp_stage=model.vp_stage
             ):
                 output_tensor = self.precision_plugin.convert_output(output_tensor)
 
@@ -655,6 +655,7 @@ class MegatronParallel(nn.ModuleList, Generic[ModelT]):
                         module.config,
                         self.ddp_config,
                         module,
+                        get_attr_wrapped_model(module,"fsdp_unit_modules"),
                         disable_bucketing=disable_bucketing,
                     )
                 elif not isinstance(unwrapped_module, DDP):
@@ -822,7 +823,7 @@ class _ModuleStepFunction:
     def from_forward_step(cls, module: "pl.LightningModule", step_type: str) -> Optional["_ModuleStepFunction"]:
         from megatron.core import parallel_state
 
-        if parallel_state.is_pipeline_last_stage(ignore_virtual=False, vp_stage=getattr(module, 'vp_stage', None)):
+        if parallel_state.is_pipeline_last_stage(ignore_virtual=False, vp_stage=module.vp_stage):
             if not hasattr(module, f"{step_type}_step"):
                 raise ValueError(f"LightningModule does not have {step_type}_step method")
 
@@ -1453,10 +1454,22 @@ class MegatronStep(Generic[ModelT, DataT]):
 
             # finetuning can have dynamic sequence lengths
             seq_length = batch['tokens'].size(1) if 'tokens' in batch else None
+            if not seq_length:
+                seq_length = batch["seq_length"]
+            data_parallel_batch_size = batch['gbs']
+            batch_sampler = self.pipeline.trainer.train_dataloader.batch_sampler
+            global_batch_size = data_parallel_batch_size*batch_sampler.data_parallel_size
+            from megatron.core.num_microbatches_calculator import reconfigure_num_microbatches_calculator
+            reconfigure_num_microbatches_calculator(rank=1, rampup_batch_size=None, global_batch_size=global_batch_size,
+                                                        micro_batch_size=batch_sampler.micro_batch_size,
+                                                        data_parallel_size=batch_sampler.data_parallel_size)
+            self.num_microbatches = global_batch_size//batch_sampler.micro_batch_size//batch_sampler.data_parallel_size
             from nemo.collections.nlp.modules.common.megatron.utils import get_iterator_k_split
-
+            #print("labels size: ",batch["label"].shape,batch["vector"].shape)
             data = get_iterator_k_split(batch, self.num_microbatches, True)
-
+            #data = list(data)
+            #for item in data:
+            #    print("micro batch label size: ", item["label"].shape,item["vector"].shape)
             if has_dataloader_idx:
                 packed_data = [(d, batch_idx, dataloader_idx) for d in data]
                 data = itertools.chain(packed_data)
@@ -1474,7 +1487,7 @@ class MegatronStep(Generic[ModelT, DataT]):
         # The "batch" sampler is a nemo1 sampler. It requires some custom code here to use
         # (if use_global_batch_sampler), by default we shouldn't use this "batch" sampler probably.
         if getattr(self.trainer, "datamodule", None) is not None:
-            use_global_batch_sampler = self.trainer.datamodule.data_sampler.dataloader_type == 'batch'
+            use_global_batch_sampler = self.trainer.datamodule.data_sampler.dataloader_type == 'batch' or self.trainer.datamodule.data_sampler.dataloader_type == 'bucket'
         elif getattr(self.trainer, "predict_dataloaders", None) is not None:
             from nemo.collections.nlp.data.language_modeling.megatron.megatron_batch_samplers import (  # noqa: I001
                 MegatronPretrainingBatchSampler,

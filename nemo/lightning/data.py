@@ -301,6 +301,9 @@ class BaseMegatronSampler:
                 num_global_batches = (self.total_samples + self.global_batch_size - 1) // self.global_batch_size
             # return len of dataloader in terms of micro batches to avoid discrepancy between len of dataloader and
             # num of batches fetched (as training step fetches in terms of micro batches)
+            #print(f"Num global batches: {num_global_batches}")
+            #print(f"Global batch size: {self.global_batch_size}")
+            #print(f"mbz*dps: {self.micro_batch_times_data_parallel_size}")
             return num_global_batches * (self.global_batch_size // self.micro_batch_times_data_parallel_size)
         else:
             return (self.total_samples - 1) // self.micro_batch_times_data_parallel_size + 1

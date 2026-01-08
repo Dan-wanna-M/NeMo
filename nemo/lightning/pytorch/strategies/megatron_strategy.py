@@ -1076,7 +1076,7 @@ class MegatronStrategy(DDPStrategy, io.IOMixin):
         for optimizer, opt_state in zip(self.optimizers, optimizer_states):
             if self._fsdp is not None:
                 opt_state['fp32_from_fp16_params'] = OrderedDict()
-                for opt_param in opt_state['optimizer']['state'].values():
+                for opt_param in opt_state['optimizer'].get('state',{}).values():
                     if isinstance(opt_param, Dict):
                         for opt_param_state_key, opt_param_state in opt_param.items():
                             opt_param[opt_param_state_key] = DTensor.from_local(
